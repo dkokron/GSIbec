@@ -171,7 +171,8 @@ subroutine general_sptranf_s(sp_a,wave,grid,idir)
   use constants, only: zero
   use general_specmod, only: spec_vars
 #ifdef USE_SP_MOD
-  use sp_mod, only: spffte,spsynth,spanaly
+  use sp_mod, only: spsynth,spanaly
+  use portable_fftpack_mod, only: fftpack_extract_tables,portable_dcrft2,portable_drcft2
 #endif
   implicit none
 
@@ -186,7 +187,12 @@ subroutine general_sptranf_s(sp_a,wave,grid,idir)
   real(r_kind),dimension(2*(sp_a%jcap+1)):: wtop
   real(r_kind),dimension(sp_a%imax,2):: g
   real(r_kind),dimension(sp_a%imax+2,2):: f
+#ifdef USE_SP_MOD
+  real(r_kind),dimension(sp_a%imax):: ch,wa
+  integer(i_kind):: ifac(15)
+#else
   real(r_kind),dimension(50000+4*sp_a%imax):: tmpafft
+#endif
   integer(i_kind), dimension(1) :: a_mp
 
 ! Initialize local variables
@@ -210,7 +216,11 @@ subroutine general_sptranf_s(sp_a,wave,grid,idir)
 !     in the FFT and using every other point in the output grid.
 !     Mark Iredell coded up Joe's idea below.
 
+#ifdef USE_SP_MOD
+  call fftpack_extract_tables(sp_a%imax,sp_a%afft,wa,ifac)
+#else
   tmpafft(:)=sp_a%afft(:)
+#endif
   kw=(sp_a%jcap+1)*((sp_a%iromb+1)*sp_a%jcap+2)
   kwtop=2*(sp_a%jcap+1)
   imaxp2=sp_a%imax+2
@@ -218,7 +228,11 @@ subroutine general_sptranf_s(sp_a,wave,grid,idir)
      do j=sp_a%jb,sp_a%je
         call spsynth(sp_a%iromb,sp_a%jcap,sp_a%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),sp_a%pln(:,j),sp_a%plntop(:,j),a_mp,wave,wtop,f)
+#ifdef USE_SP_MOD
+        call portable_dcrft2(sp_a%imax,f,g,ch,wa,ifac)
+#else
         call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,1,tmpafft)
+#endif
 !       call sptranf1(sp_a%iromb,sp_a%jcap,sp_a%idrt,sp_a%imax,sp_a%jmax,j,j, &
 !           sp_a%eps,sp_a%epstop,sp_a%enn1,sp_a%elonn1,sp_a%eon,sp_a%eontop, &
 !           tmpafft,sp_a%clat(j),sp_a%slat(j),sp_a%wlat(j), &
@@ -254,7 +268,11 @@ subroutine general_sptranf_s(sp_a,wave,grid,idir)
               g(i,1)=grid(ijn+i)
               g(i,2)=grid(ijs+i)
            enddo
+#ifdef USE_SP_MOD
+           call portable_drcft2(sp_a%imax,f,g,ch,wa,ifac)
+#else
            call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+#endif
            call spanaly(sp_a%iromb,sp_a%jcap,sp_a%imax,imaxp2,kw,kwtop,1, &
                sp_a%wlat(j),sp_a%clat(j),sp_a%pln(:,j),sp_a%plntop(:,j),a_mp,f,wave,wtop)
 !          call sptranf1(sp_a%iromb,sp_a%jcap,sp_a%idrt,sp_a%imax,sp_a%jmax,j,j, &
@@ -343,7 +361,8 @@ subroutine general_sptranf_s_b(sp_a,sp_b,wave,grid,idir)
   use constants, only: zero
   use general_specmod, only: spec_vars
 #ifdef USE_SP_MOD
-  use sp_mod, only: spffte,spsynth,spanaly,splegend
+  use sp_mod, only: spsynth,spanaly,splegend
+  use portable_fftpack_mod, only: fftpack_extract_tables,portable_dcrft2,portable_drcft2
 #endif
   implicit none
 
@@ -360,7 +379,12 @@ subroutine general_sptranf_s_b(sp_a,sp_b,wave,grid,idir)
   real(r_kind),dimension(2*(sp_b%jcap+1)):: wtop
   real(r_kind),dimension(sp_b%imax,2):: g
   real(r_kind),dimension(sp_b%imax+2,2):: f
+#ifdef USE_SP_MOD
+  real(r_kind),dimension(sp_b%imax):: ch,wa
+  integer(i_kind):: ifac(15)
+#else
   real(r_kind),dimension(50000+4*sp_b%imax):: tmpafft
+#endif
   real(r_kind),dimension(sp_b%ncd2)::tmppln
   real(r_kind),dimension(sp_b%jcap+1)::tmpplntop
 
@@ -390,12 +414,27 @@ subroutine general_sptranf_s_b(sp_a,sp_b,wave,grid,idir)
 
   if(idir>0) then
      if(sp_b%precalc_pln)then
+#ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_b%imax,sp_b%afft,wa,ifac)
+!$omp parallel do schedule(dynamic,1) private(j,ch,f,g,i,ii,jj,ijn,ijs)
+#else
 !$omp parallel do schedule(dynamic,1) private(j,tmpafft,f,g,i,ii,jj,ijn,ijs)
+#endif
         do j=sp_a%jb,sp_a%je
-           tmpafft(:)=sp_b%afft(:)
+#ifndef USE_SP_MOD
+   #ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_a%imax,sp_b%afft,wa,ifac)
+#else
+        tmpafft(:)=sp_b%afft(:)
+#endif
+#endif
            call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),sp_b%pln(:,j),sp_b%plntop(:,j),a_mp,wave,wtop,f)
-           call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+   #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 !          call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !              sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
 !              tmpafft,sp_a%clat(j),sp_a%slat(j),sp_a%wlat(j), &
@@ -411,14 +450,29 @@ subroutine general_sptranf_s_b(sp_a,sp_b,wave,grid,idir)
            enddo
         enddo
      else
+#ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_b%imax,sp_b%afft,wa,ifac)
+!$omp parallel do schedule(dynamic,1) private(j,ch,g,f,i,ii,jj,ijn,ijs,tmppln,tmpplntop)
+#else
 !$omp parallel do schedule(dynamic,1) private(j,tmpafft,g,f,i,ii,jj,ijn,ijs,tmppln,tmpplntop)
+#endif
         do j=sp_a%jb,sp_a%je
-           tmpafft(:)=sp_b%afft(:)
+#ifndef USE_SP_MOD
+   #ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_a%imax,sp_b%afft,wa,ifac)
+#else
+        tmpafft(:)=sp_b%afft(:)
+#endif
+#endif
            call splegend(sp_b%iromb,sp_b%jcap,sp_b%slat(j),sp_b%clat(j),sp_b%eps,&
                sp_b%epstop,tmppln,tmpplntop)
            call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),tmppln,tmpplntop,a_mp,wave,wtop,f)
-           call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+   #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 !          call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !              sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
 !              tmpafft,sp_a%clat(j),sp_a%slat(j),sp_a%wlat(j), &
@@ -451,7 +505,11 @@ subroutine general_sptranf_s_b(sp_a,sp_b,wave,grid,idir)
         call stop2(330)
      else
 
+#ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_a%imax,sp_b%afft,wa,ifac)
+#else
         tmpafft(:)=sp_b%afft(:)
+#endif
         if(sp_a%precalc_pln)then
            do j=sp_a%jb,sp_a%je
               if(sp_a%wlat(j)>zero) then
@@ -462,7 +520,11 @@ subroutine general_sptranf_s_b(sp_a,sp_b,wave,grid,idir)
                     g(i,1)=grid(ijn+i)
                     g(i,2)=grid(ijs+i)
                  enddo
-                 call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+      #ifdef USE_SP_MOD
+           call portable_drcft2(sp_a%imax,f,g,ch,wa,ifac)
+#else
+           call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+#endif
                  call spanaly(sp_a%iromb,sp_a%jcap,sp_a%imax,imaxp2,kw,kwtop,1, &
                      sp_a%wlat(j),sp_a%clat(j),sp_a%pln(:,j),sp_a%plntop(:,j),a_mp,f,wave,wtop)
 !                call sptranf1(sp_a%iromb,sp_a%jcap,sp_a%idrt,sp_a%imax,sp_a%jmax,j,j, &
@@ -484,7 +546,11 @@ subroutine general_sptranf_s_b(sp_a,sp_b,wave,grid,idir)
                  enddo
                  call splegend(sp_a%iromb,sp_a%jcap,sp_a%slat(j),sp_a%clat(j),sp_a%eps,&
                       sp_a%epstop,tmppln,tmpplntop)
-                 call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+      #ifdef USE_SP_MOD
+           call portable_drcft2(sp_a%imax,f,g,ch,wa,ifac)
+#else
+           call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+#endif
                  call spanaly(sp_a%iromb,sp_a%jcap,sp_a%imax,imaxp2,kw,kwtop,1, &
                      sp_a%wlat(j),sp_a%clat(j),sp_a%pln(:,j),sp_a%plntop(:,j),a_mp,f,wave,wtop)
 !                call sptranf1(sp_a%iromb,sp_a%jcap,sp_a%idrt,sp_a%imax,sp_a%jmax,j,j, &
@@ -687,7 +753,8 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
   use constants, only: zero
   use general_specmod, only: spec_vars
 #ifdef USE_SP_MOD
-  use sp_mod, only: spffte,spsynth,spanaly,splegend,spdz2uv,spuv2dz
+  use sp_mod, only: spsynth,spanaly,splegend,spdz2uv,spuv2dz
+  use portable_fftpack_mod, only: fftpack_extract_tables,portable_dcrft2,portable_drcft2
 #endif
   implicit none
 
@@ -708,7 +775,12 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
   real(r_kind),dimension(sp_b%imax,2):: g
   real(r_kind),dimension(sp_b%imax+2,2):: f
   real(r_kind),dimension(sp_b%ncd2*2,2):: winc
+#ifdef USE_SP_MOD
+  real(r_kind),dimension(sp_b%imax):: ch,wa
+  integer(i_kind):: ifac(15)
+#else
   real(r_kind),dimension(50000+4*sp_b%imax):: tmpafft
+#endif
   real(r_kind),dimension(sp_b%ncd2)::tmppln
   real(r_kind),dimension(sp_b%jcap+1)::tmpplntop
 
@@ -738,12 +810,27 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
           waved,wavez, &
           w(1,1),w(1,2),wtop(1,1),wtop(1,2))
      if(sp_b%precalc_pln)then
+#ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_b%imax,sp_b%afft,wa,ifac)
+!$omp parallel do schedule(dynamic,1) private(j,ch,f,g,i,ii,jj,ijn,ijs)
+#else
 !$omp parallel do schedule(dynamic,1) private(j,tmpafft,f,g,i,ii,jj,ijn,ijs)
+#endif
         do j=sp_a%jb,sp_a%je
-           tmpafft(:)=sp_b%afft(:)
+#ifndef USE_SP_MOD
+   #ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_a%imax,sp_b%afft,wa,ifac)
+#else
+        tmpafft(:)=sp_b%afft(:)
+#endif
+#endif
            call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),sp_b%pln(:,j),sp_b%plntop(:,j),a_mp,w(1,1),wtop(1,1),f)
-           call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+   #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 !          call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !              sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
 !              tmpafft,sp_a%clat(j),sp_a%slat(j),sp_a%wlat(j), &
@@ -759,7 +846,11 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
            enddo
            call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),sp_b%pln(:,j),sp_b%plntop(:,j),a_mp,w(1,2),wtop(1,2),f)
-           call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+   #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 !          call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !              sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
 !              tmpafft,sp_a%clat(j),sp_a%slat(j),sp_a%wlat(j), &
@@ -772,14 +863,29 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
            enddo
         enddo
      else
+#ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_b%imax,sp_b%afft,wa,ifac)
+!$omp parallel do schedule(dynamic,1) private(j,ch,f,g,i,ii,jj,ijn,ijs,tmppln,tmpplntop)
+#else
 !$omp parallel do schedule(dynamic,1) private(j,tmpafft,f,g,i,ii,jj,ijn,ijs,tmppln,tmpplntop)
+#endif
         do j=sp_a%jb,sp_a%je
-           tmpafft(:)=sp_b%afft(:)
+#ifndef USE_SP_MOD
+   #ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_a%imax,sp_b%afft,wa,ifac)
+#else
+        tmpafft(:)=sp_b%afft(:)
+#endif
+#endif
            call splegend(sp_b%iromb,sp_b%jcap,sp_b%slat(j),sp_b%clat(j),sp_b%eps,&
                sp_b%epstop,tmppln,tmpplntop)
            call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),tmppln,tmpplntop,a_mp,w(1,1),wtop(1,1),f)
-           call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+   #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 !          call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !              sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
 !              tmpafft,sp_a%clat(j),sp_a%slat(j),sp_a%wlat(j), &
@@ -795,7 +901,11 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
            enddo
            call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),tmppln,tmpplntop,a_mp,w(1,2),wtop(1,2),f)
-           call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+   #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 !          call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !              sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
 !              tmpafft,sp_a%clat(j),sp_a%slat(j),sp_a%wlat(j), &
@@ -826,7 +936,11 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
      else
         w=zero
         wtop=zero
+#ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_a%imax,sp_b%afft,wa,ifac)
+#else
         tmpafft(:)=sp_b%afft(:)
+#endif
         if(sp_a%precalc_pln)then
            do j=sp_a%jb,sp_a%je
               if(sp_a%wlat(j)>zero) then
@@ -837,7 +951,11 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
                     g(i,1)=gridu(ijn+i)/sp_a%clat(j)**2
                     g(i,2)=gridu(ijs+i)/sp_a%clat(j)**2
                  enddo
-                 call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+      #ifdef USE_SP_MOD
+           call portable_drcft2(sp_a%imax,f,g,ch,wa,ifac)
+#else
+           call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+#endif
                  call spanaly(sp_a%iromb,sp_a%jcap,sp_a%imax,imaxp2,kw,kwtop,1, &
                      sp_a%wlat(j),sp_a%clat(j),sp_a%pln(:,j),sp_a%plntop(:,j),a_mp,f, &
                      w(1,1),wtop(1,1))
@@ -850,7 +968,11 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
                     g(i,1)=gridv(ijn+i)/sp_a%clat(j)**2
                     g(i,2)=gridv(ijs+i)/sp_a%clat(j)**2
                  enddo
-                 call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+      #ifdef USE_SP_MOD
+           call portable_drcft2(sp_a%imax,f,g,ch,wa,ifac)
+#else
+           call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+#endif
                  call spanaly(sp_a%iromb,sp_a%jcap,sp_a%imax,imaxp2,kw,kwtop,1, &
                      sp_a%wlat(j),sp_a%clat(j),sp_a%pln(:,j),sp_a%plntop(:,j),a_mp,f, &
                      w(1,2),wtop(1,2))
@@ -873,7 +995,11 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
                     g(i,1)=gridu(ijn+i)/sp_a%clat(j)**2
                     g(i,2)=gridu(ijs+i)/sp_a%clat(j)**2
                  enddo
-                 call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+      #ifdef USE_SP_MOD
+           call portable_drcft2(sp_a%imax,f,g,ch,wa,ifac)
+#else
+           call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+#endif
                  call spanaly(sp_a%iromb,sp_a%jcap,sp_a%imax,imaxp2,kw,kwtop,1, &
                      sp_a%wlat(j),sp_a%clat(j),sp_a%pln(:,1),sp_a%plntop(:,1),a_mp,f, &
                      w(1,1),wtop(1,1))
@@ -886,7 +1012,11 @@ subroutine general_sptranf_v(sp_a,sp_b,waved,wavez,gridu,gridv,idir)
                     g(i,1)=gridv(ijn+i)/sp_a%clat(j)**2
                     g(i,2)=gridv(ijs+i)/sp_a%clat(j)**2
                  enddo
-                 call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+      #ifdef USE_SP_MOD
+           call portable_drcft2(sp_a%imax,f,g,ch,wa,ifac)
+#else
+           call spffte(sp_a%imax,imaxp2/2,sp_a%imax,2,f,g,-1,tmpafft)
+#endif
                  call spanaly(sp_a%iromb,sp_a%jcap,sp_a%imax,imaxp2,kw,kwtop,1, &
                      sp_a%wlat(j),sp_a%clat(j),sp_a%pln(:,1),sp_a%plntop(:,1),a_mp,f, &
                      w(1,2),wtop(1,2))
@@ -988,7 +1118,8 @@ subroutine general_sptranf_v_u(sp_a,sp_b,waved,wavez,gridu,gridv)
   use constants, only: zero
   use general_specmod, only: spec_vars
 #ifdef USE_SP_MOD
-  use sp_mod, only: spffte,spsynth,splegend,spdz2uv
+  use sp_mod, only: spsynth,splegend,spdz2uv
+  use portable_fftpack_mod, only: fftpack_extract_tables,portable_dcrft2
 #endif
   implicit none
 
@@ -1007,7 +1138,12 @@ subroutine general_sptranf_v_u(sp_a,sp_b,waved,wavez,gridu,gridv)
   real(r_kind),dimension(2*(sp_b%jcap+1),2):: wtop
   real(r_kind),dimension(sp_b%imax,2):: g
   real(r_kind),dimension(sp_b%imax+2,2):: f
+#ifdef USE_SP_MOD
+  real(r_kind),dimension(sp_b%imax):: ch,wa
+  integer(i_kind):: ifac(15)
+#else
   real(r_kind),dimension(50000+4*sp_b%imax):: tmpafft
+#endif
   real(r_kind),dimension(sp_b%ncd2)::tmppln
   real(r_kind),dimension(sp_b%jcap+1)::tmpplntop
 
@@ -1036,12 +1172,27 @@ subroutine general_sptranf_v_u(sp_a,sp_b,waved,wavez,gridu,gridv)
           waved,wavez, &
           w(1,1),w(1,2),wtop(1,1),wtop(1,2))
      if(sp_b%precalc_pln)then
+#ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_b%imax,sp_b%afft,wa,ifac)
+!$omp parallel do schedule(dynamic,1) private(j,ch,f,g,i,ii,jj,ijn,ijs)
+#else
 !$omp parallel do schedule(dynamic,1) private(j,tmpafft,f,g,i,ii,jj,ijn,ijs)
+#endif
         do j=sp_a%jb,sp_a%je
-           tmpafft(:)=sp_b%afft(:)
+#ifndef USE_SP_MOD
+   #ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_a%imax,sp_b%afft,wa,ifac)
+#else
+        tmpafft(:)=sp_b%afft(:)
+#endif
+#endif
            call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),sp_b%pln(:,j),sp_b%plntop(:,j),a_mp,w(1,1),wtop(1,1),f)
-           call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+   #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 !          call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !              sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
 !              tmpafft,sp_a%clat(j),sp_a%slat(j),sp_a%wlat(j), &
@@ -1058,7 +1209,11 @@ subroutine general_sptranf_v_u(sp_a,sp_b,waved,wavez,gridu,gridv)
            if(j == sp_a%jb)then
               call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
                sp_a%clat(j),sp_b%pln(:,j),sp_b%plntop(:,j),a_mp,w(1,2),wtop(1,2),f)
-              call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+      #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 
 !             call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !                 sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
@@ -1073,14 +1228,29 @@ subroutine general_sptranf_v_u(sp_a,sp_b,waved,wavez,gridu,gridv)
            end if
         enddo
      else
+#ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_b%imax,sp_b%afft,wa,ifac)
+!$omp parallel do schedule(dynamic,1) private(j,ch,f,g,i,ii,jj,ijn,ijs,tmppln,tmpplntop)
+#else
 !$omp parallel do schedule(dynamic,1) private(j,tmpafft,f,g,i,ii,jj,ijn,ijs,tmppln,tmpplntop)
+#endif
         do j=sp_a%jb,sp_a%je
            call splegend(sp_b%iromb,sp_b%jcap,sp_b%slat(j),sp_b%clat(j),sp_b%eps,&
                sp_b%epstop,tmppln,tmpplntop)
-           tmpafft(:)=sp_b%afft(:)
+#ifndef USE_SP_MOD
+   #ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_a%imax,sp_b%afft,wa,ifac)
+#else
+        tmpafft(:)=sp_b%afft(:)
+#endif
+#endif
            call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),tmppln,tmpplntop,a_mp,w(1,1),wtop(1,1),f)
-           call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+   #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 !          call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !              sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
 !              tmpafft,sp_a%clat(j),sp_a%slat(j),sp_a%wlat(j), &
@@ -1097,7 +1267,11 @@ subroutine general_sptranf_v_u(sp_a,sp_b,waved,wavez,gridu,gridv)
            if(j == sp_a%jb)then
               call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
                sp_a%clat(j),tmppln,tmpplntop,a_mp,w(1,2),wtop(1,2),f)
-              call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+      #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 
 !             call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !                 sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
@@ -1193,7 +1367,8 @@ subroutine general_sptranf_v_v(sp_a,sp_b,waved,wavez,gridu,gridv)
   use constants, only: zero
   use general_specmod, only: spec_vars
 #ifdef USE_SP_MOD
-  use sp_mod, only: spffte,spsynth,splegend,spdz2uv
+  use sp_mod, only: spsynth,splegend,spdz2uv
+  use portable_fftpack_mod, only: fftpack_extract_tables,portable_dcrft2
 #endif
   implicit none
 
@@ -1212,7 +1387,12 @@ subroutine general_sptranf_v_v(sp_a,sp_b,waved,wavez,gridu,gridv)
   real(r_kind),dimension(2*(sp_b%jcap+1),2):: wtop
   real(r_kind),dimension(sp_b%imax,2):: g
   real(r_kind),dimension(sp_b%imax+2,2):: f
+#ifdef USE_SP_MOD
+  real(r_kind),dimension(sp_b%imax):: ch,wa
+  integer(i_kind):: ifac(15)
+#else
   real(r_kind),dimension(50000+4*sp_b%imax):: tmpafft
+#endif
   real(r_kind),dimension(sp_b%ncd2)::tmppln
   real(r_kind),dimension(sp_b%jcap+1)::tmpplntop
 
@@ -1240,16 +1420,31 @@ subroutine general_sptranf_v_v(sp_a,sp_b,waved,wavez,gridu,gridv)
           waved,wavez, &
           w(1,1),w(1,2),wtop(1,1),wtop(1,2))
      if(sp_b%precalc_pln)then
+#ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_b%imax,sp_b%afft,wa,ifac)
+!$omp parallel do schedule(dynamic,1) private(j,ch,f,g,i,ii,jj,ijn,ijs)
+#else
 !$omp parallel do schedule(dynamic,1) private(j,tmpafft,f,g,i,ii,jj,ijn,ijs)
+#endif
         do j=sp_a%jb,sp_a%je
            jj   = j-sp_a%jb
            ijn = jj*sp_a%jn
            ijs = jj*sp_a%js + sp_a%ioffset
-           tmpafft(:)=sp_b%afft(:)
+#ifndef USE_SP_MOD
+   #ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_a%imax,sp_b%afft,wa,ifac)
+#else
+        tmpafft(:)=sp_b%afft(:)
+#endif
+#endif
            if(j == sp_a%jb)then
               call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
                  sp_a%clat(j),sp_b%pln(:,j),sp_b%plntop(:,j),a_mp,w(1,1),wtop(1,1),f)
-              call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+      #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 
 !             call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !                 sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
@@ -1264,7 +1459,11 @@ subroutine general_sptranf_v_v(sp_a,sp_b,waved,wavez,gridu,gridv)
            end if
            call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),sp_b%pln(:,j),sp_b%plntop(:,j),a_mp,w(1,2),wtop(1,2),f)
-           call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+   #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 
 !          call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !              sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
@@ -1278,18 +1477,33 @@ subroutine general_sptranf_v_v(sp_a,sp_b,waved,wavez,gridu,gridv)
            enddo
         enddo
      else
+#ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_b%imax,sp_b%afft,wa,ifac)
+!$omp parallel do schedule(dynamic,1) private(j,ch,f,g,i,ii,jj,ijn,ijs,tmppln,tmpplntop)
+#else
 !$omp parallel do schedule(dynamic,1) private(j,tmpafft,f,g,i,ii,jj,ijn,ijs,tmppln,tmpplntop)
+#endif
         do j=sp_a%jb,sp_a%je
            call splegend(sp_b%iromb,sp_b%jcap,sp_b%slat(j),sp_b%clat(j),sp_b%eps,&
                sp_b%epstop,tmppln,tmpplntop)
            jj   = j-sp_a%jb
            ijn = jj*sp_a%jn
            ijs = jj*sp_a%js + sp_a%ioffset
-           tmpafft(:)=sp_b%afft(:)
+#ifndef USE_SP_MOD
+   #ifdef USE_SP_MOD
+        call fftpack_extract_tables(sp_a%imax,sp_b%afft,wa,ifac)
+#else
+        tmpafft(:)=sp_b%afft(:)
+#endif
+#endif
            if(j == sp_a%jb)then
              call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
               sp_a%clat(j),tmppln,tmpplntop,a_mp,w(1,1),wtop(1,1),f)
-             call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+     #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 
 !            call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !                sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
@@ -1304,7 +1518,11 @@ subroutine general_sptranf_v_v(sp_a,sp_b,waved,wavez,gridu,gridv)
            end if
            call spsynth(sp_b%iromb,sp_b%jcap,sp_b%imax,imaxp2,kw,kwtop,1, &
             sp_a%clat(j),tmppln,tmpplntop,a_mp,w(1,2),wtop(1,2),f)
-           call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+   #ifdef USE_SP_MOD
+        call portable_dcrft2(sp_b%imax,f,g,ch,wa,ifac)
+#else
+        call spffte(sp_b%imax,imaxp2/2,sp_b%imax,2,f,g,1,tmpafft)
+#endif
 !          call sptranf1(sp_b%iromb,sp_b%jcap,sp_b%idrt,sp_b%imax,sp_a%jmax,j,j, &
 !              sp_b%eps,sp_b%epstop,sp_b%enn1,sp_b%elonn1,sp_b%eon,sp_b%eontop, &
 !              tmpafft,sp_a%clat(j),sp_a%slat(j),sp_a%wlat(j), &

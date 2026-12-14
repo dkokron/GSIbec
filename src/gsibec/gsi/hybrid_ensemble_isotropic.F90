@@ -3280,31 +3280,255 @@ subroutine sf_xy(f,k_start,k_end)
   integer(i_kind),intent(in   ) :: k_start,k_end
   real(r_kind)   ,intent(inout) :: f(grd_ens%nlat,grd_ens%nlon,k_start:max(k_start,k_end))
 
-  real(r_kind) work(grd_sploc%nlat,grd_sploc%nlon,1)
+  real(r_kind),allocatable :: work_all(:,:,:)
   integer(i_kind) k
   logical vector(k_start:max(k_start,k_end))
 
+  if(k_end < k_start) return
+
   if(.not.use_localization_grid) then
 
+#ifdef USE_SP_MOD
+    if(sp_loc%iromb == 0 .and. sp_loc%precalc_pln) then
+       call sf_xy_opt_bitexact(grd_ens,sp_loc,f,k_start,k_end)
+    else
+!$omp parallel do schedule(dynamic,1) private(k)
+       do k=k_start,k_end
+          call sfilter(grd_ens,sp_loc,spectral_filter(1,k_index(k)),f(1,1,k))
+       enddo
+    endif
+#else
 !$omp parallel do schedule(dynamic,1) private(k)
     do k=k_start,k_end
        call sfilter(grd_ens,sp_loc,spectral_filter(1,k_index(k)),f(1,1,k))
     enddo
+#endif
 
   else
 
     vector=.false.
-!$omp parallel do schedule(dynamic,1) private(k,work)
+    allocate(work_all(grd_sploc%nlat,grd_sploc%nlon,k_start:k_end))
+!$omp parallel do schedule(dynamic,1) private(k)
     do k=k_start,k_end
-       call g_egrid2agrid_ad(p_sploc2ens,work,f(:,:,k:k),k,k,vector(k:k))
-       call sfilter(grd_ens,sp_loc,spectral_filter(:,k_index(k)),f(1,1,k))
-       call g_egrid2agrid(p_sploc2ens,work,f(:,:,k:k),k,k,vector(k:k))
+       call g_egrid2agrid_ad(p_sploc2ens,work_all(:,:,k:k),f(:,:,k:k),k,k,vector(k:k))
     enddo
+#ifdef USE_SP_MOD
+    if(sp_loc%iromb == 0 .and. sp_loc%precalc_pln) then
+       call sf_xy_opt_bitexact(grd_sploc,sp_loc,work_all,k_start,k_end)
+    else
+!$omp parallel do schedule(dynamic,1) private(k)
+       do k=k_start,k_end
+          call sfilter(grd_sploc,sp_loc,spectral_filter(1,k_index(k)),work_all(1,1,k))
+       enddo
+    endif
+#else
+!$omp parallel do schedule(dynamic,1) private(k)
+    do k=k_start,k_end
+       call sfilter(grd_sploc,sp_loc,spectral_filter(1,k_index(k)),work_all(1,1,k))
+    enddo
+#endif
+!$omp parallel do schedule(dynamic,1) private(k)
+    do k=k_start,k_end
+       call g_egrid2agrid(p_sploc2ens,work_all(:,:,k:k),f(:,:,k:k),k,k,vector(k:k))
+    enddo
+    deallocate(work_all)
 
   endif
   return
 
 end subroutine sf_xy
+
+#ifdef USE_SP_MOD
+subroutine sf_xy_opt_bitexact(grd,sp,grid_all,k_start,k_end)
+  use m_kinds, only: r_kind,i_kind
+  use constants, only: zero,one,two
+  use general_specmod, only: spec_vars
+  use general_sub2grid_mod, only: sub2grid_info
+  use sp_mod, only: spsynth
+  use portable_fftpack_mod, only: fftpack_extract_tables,portable_rfftb1,portable_rfftf1
+  implicit none
+
+  type(sub2grid_info),intent(in   ) :: grd
+  type(spec_vars)    ,intent(in   ) :: sp
+  integer(i_kind)    ,intent(in   ) :: k_start,k_end
+  real(r_kind)       ,intent(inout) :: grid_all(grd%nlat,grd%nlon,k_start:max(k_start,k_end))
+
+  real(r_kind),allocatable :: spec_all(:,:),f_trunc(:,:,:,:)
+  real(r_kind) :: wtop(2*(sp%jcap+1)),f(sp%imax+2,2),g(sp%imax,2),ch(sp%imax)
+  real(r_kind) :: wa(sp%imax)
+  integer(i_kind) :: ifac(15)
+  real(r_kind) :: scale_inv,wlat_denom,gnlon
+  real(r_kind) :: f1r,f1i,f2r,f2i,wfac,prod_ev_r,prod_ev_i,prod_od_r,prod_od_i
+  integer(i_kind) :: k,j,i,m,n,j_nh,j_sh,imod,kw,kwtop,imaxp2,ntrunc,mx
+  integer(i_kind) :: ks0,kp0,idx_w,idx_p,a_mp(1)
+
+  if(k_end < k_start) return
+
+  mx     = min(sp%jcap, sp%imax/2)
+  ntrunc = 2*(mx + 1)
+
+  allocate(spec_all(sp%nc,k_start:k_end))
+  allocate(f_trunc(ntrunc,2,sp%jb:sp%je,k_start:k_end))
+
+  call fftpack_extract_tables(sp%imax,sp%afft,wa,ifac)
+
+  a_mp      = 0
+  kw        = (sp%jcap+1)*((sp%iromb+1)*sp%jcap+2)
+  kwtop     = 2*(sp%jcap+1)
+  imaxp2    = sp%imax + 2
+  imod      = mod(grd%nlat,2)
+  scale_inv = one / real(sp%imax,r_kind)
+  gnlon     = float(grd%nlon)
+
+!$omp parallel private(k,j,i,m,n,j_nh,j_sh,wlat_denom,f,g,ch,wtop, &
+!$omp&                 ks0,kp0,idx_w,idx_p,f1r,f1i,f2r,f2i,wfac, &
+!$omp&                 prod_ev_r,prod_ev_i,prod_od_r,prod_od_i)
+  wtop = zero
+
+!$omp do collapse(2) schedule(static)
+  do k=k_start,k_end
+     do j=sp%jb,sp%je
+        if(sp%wlat(j) > zero) then
+           if(imod /= 0 .and. j == sp%je) then
+              wlat_denom = two * sp%wlat(j)
+           else
+              wlat_denom = sp%wlat(j)
+           endif
+
+           j_nh = grd%nlat - j
+           j_sh = j + 1
+
+           do i=1,sp%imax
+              f(i,1) = grid_all(j_nh,i,k) / wlat_denom
+              f(i,2) = grid_all(j_sh,i,k) / wlat_denom
+           enddo
+
+           if(sp%imax > 1) then
+              call portable_rfftf1(sp%imax,f(1:sp%imax,1),ch,wa,ifac)
+              call portable_rfftf1(sp%imax,f(1:sp%imax,2),ch,wa,ifac)
+           endif
+
+           f_trunc(1,1,j,k) = scale_inv * f(1,1)
+           f_trunc(2,1,j,k) = zero
+           f_trunc(1,2,j,k) = scale_inv * f(1,2)
+           f_trunc(2,2,j,k) = zero
+           do i=2,ntrunc-1
+              f_trunc(i+1,1,j,k) = scale_inv * f(i,1)
+              f_trunc(i+1,2,j,k) = scale_inv * f(i,2)
+           enddo
+           if(2*mx == sp%imax) then
+              f_trunc(ntrunc,1,j,k) = zero
+              f_trunc(ntrunc,2,j,k) = zero
+           endif
+        endif
+     enddo
+  enddo
+!$omp end do
+
+!$omp do collapse(2) schedule(dynamic,4)
+  do k=k_start,k_end
+     do m=0,sp%jcap
+        kp0 = m*(2*sp%jcap + 3 - m)/2
+        ks0 = 2*kp0
+
+        do n=m,sp%jcap
+           idx_w = ks0 + 2*(n - m) + 1
+           spec_all(idx_w  ,k) = zero
+           spec_all(idx_w+1,k) = zero
+        enddo
+
+        if(m <= mx) then
+           do j=sp%jb,sp%je
+              wfac = sp%wlat(j)
+              if(wfac > zero) then
+                 f1r = f_trunc(2*m+1,1,j,k)
+                 f1i = f_trunc(2*m+2,1,j,k)
+                 f2r = f_trunc(2*m+1,2,j,k)
+                 f2i = f_trunc(2*m+2,2,j,k)
+
+                 prod_ev_r = wfac*(f1r + f2r)
+                 prod_ev_i = wfac*(f1i + f2i)
+                 prod_od_r = wfac*(f1r - f2r)
+                 prod_od_i = wfac*(f1i - f2i)
+
+                 do n=m,sp%jcap,2
+                    idx_p = kp0 + (n - m) + 1
+                    idx_w = ks0 + 2*(n - m) + 1
+                    spec_all(idx_w  ,k) = spec_all(idx_w  ,k) + sp%pln(idx_p,j)*prod_ev_r
+                    spec_all(idx_w+1,k) = spec_all(idx_w+1,k) + sp%pln(idx_p,j)*prod_ev_i
+                 enddo
+                 do n=m+1,sp%jcap,2
+                    idx_p = kp0 + (n - m) + 1
+                    idx_w = ks0 + 2*(n - m) + 1
+                    spec_all(idx_w  ,k) = spec_all(idx_w  ,k) + sp%pln(idx_p,j)*prod_od_r
+                    spec_all(idx_w+1,k) = spec_all(idx_w+1,k) + sp%pln(idx_p,j)*prod_od_i
+                 enddo
+              endif
+           enddo
+        endif
+     enddo
+  enddo
+!$omp end do
+
+!$omp do schedule(static)
+  do k=k_start,k_end
+     do i=1,sp%nc
+        spec_all(i,k) = spec_all(i,k)*gnlon
+     enddo
+     do i=2*sp%jcap+3,sp%nc
+        spec_all(i,k) = two*spec_all(i,k)
+     enddo
+
+     call general_spectra_pole_scalar_ad(grd,sp,grid_all(1,1,k),spec_all(1,k))
+
+     do i=1,sp%nc
+        spec_all(i,k) = spec_all(i,k)*spectral_filter(i,k_index(k))
+     enddo
+
+     call general_spectra_pole_scalar(grd,sp,grid_all(1,1,k),spec_all(1,k))
+  enddo
+!$omp end do
+
+!$omp do collapse(2) schedule(static)
+  do k=k_start,k_end
+     do j=sp%jb,sp%je
+        call spsynth(sp%iromb,sp%jcap,sp%imax,imaxp2,kw,kwtop,1, &
+                     sp%clat(j),sp%pln(:,j),sp%plntop(:,j),a_mp, &
+                     spec_all(1,k),wtop,f)
+
+        g(1,1) = f(1,1)
+        g(1,2) = f(1,2)
+        do i=2,sp%imax
+           g(i,1) = f(i+1,1)
+           g(i,2) = f(i+1,2)
+        enddo
+
+        if(sp%imax > 1) then
+           call portable_rfftb1(sp%imax,g(:,1),ch,wa,ifac)
+           call portable_rfftb1(sp%imax,g(:,2),ch,wa,ifac)
+        endif
+
+        j_nh = grd%nlat - j
+        j_sh = j + 1
+        if(imod /= 0 .and. j == sp%je) then
+           do i=1,sp%imax
+              grid_all(j_nh,i,k) = g(i,1)
+           enddo
+        else
+           do i=1,sp%imax
+              grid_all(j_nh,i,k) = g(i,1)
+              grid_all(j_sh,i,k) = g(i,2)
+           enddo
+        endif
+     enddo
+  enddo
+!$omp end do
+!$omp end parallel
+
+  deallocate(spec_all,f_trunc)
+  return
+end subroutine sf_xy_opt_bitexact
+#endif
 
 subroutine sqrt_sf_xy(z,f,k_start,k_end)
 !$$$  subprogram documentation block
